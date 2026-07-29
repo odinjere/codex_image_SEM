@@ -14,6 +14,9 @@ export class CanvasRenderer {
   private particles: Particle[] = []
   private hoverPoint: Point | null = null
   private activePoints: Point[] = []
+  private undoStack: Uint8ClampedArray[] = []
+  private offscreen: OffscreenCanvas | null = null
+  private offscreenCtx: OffscreenCanvasRenderingContext2D | null = null
 
   onTransformChange?: (transform: ViewTransform) => void
   onCanvasClick?: (imgPt: Point) => void
@@ -29,6 +32,9 @@ export class CanvasRenderer {
   loadGrayscale(pixels: Uint8Array, w: number, h: number): void {
     this.imageWidth = w
     this.imageHeight = h
+    this.undoStack = []
+    this.offscreen = null
+    this.offscreenCtx = null
     const rgba = new Uint8ClampedArray(w * h * 4)
     for (let i = 0; i < pixels.length; i += 1) {
       rgba[i * 4] = pixels[i]
@@ -44,6 +50,10 @@ export class CanvasRenderer {
 
   updatePixels(pixels: Uint8Array): void {
     if (!this.imageWidth || !this.imageHeight) return
+    if (this.rawPixels) {
+      this.undoStack.push(new Uint8ClampedArray(this.rawPixels))
+      if (this.undoStack.length > 10) this.undoStack.shift()
+    }
     const rgba = new Uint8ClampedArray(this.imageWidth * this.imageHeight * 4)
     for (let i = 0; i < pixels.length; i += 1) {
       rgba[i * 4] = pixels[i]
@@ -54,6 +64,16 @@ export class CanvasRenderer {
     this.rawPixels = rgba
     this.imageData = new ImageData(rgba, this.imageWidth, this.imageHeight)
     this.render()
+  }
+
+  undo(): boolean {
+    const prev = this.undoStack.pop()
+    if (!prev) return false
+    const copy = new Uint8ClampedArray(prev)
+    this.rawPixels = copy
+    this.imageData = new ImageData(copy, this.imageWidth, this.imageHeight)
+    this.render()
+    return true
   }
 
   fitToScreen(): void {
@@ -97,13 +117,15 @@ export class CanvasRenderer {
     this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height)
 
     if (this.imageData) {
-      const offscreen = new OffscreenCanvas(this.imageWidth, this.imageHeight)
-      const offCtx = offscreen.getContext('2d')!
-      offCtx.putImageData(this.imageData, 0, 0)
+      if (!this.offscreen || this.offscreen.width !== this.imageWidth || this.offscreen.height !== this.imageHeight) {
+        this.offscreen = new OffscreenCanvas(this.imageWidth, this.imageHeight)
+        this.offscreenCtx = this.offscreen.getContext('2d')!
+      }
+      this.offscreenCtx!.putImageData(this.imageData, 0, 0)
       this.ctx.save()
       this.ctx.translate(this.transform.offsetX, this.transform.offsetY)
       this.ctx.scale(this.transform.scale, this.transform.scale)
-      this.ctx.drawImage(offscreen, 0, 0)
+      this.ctx.drawImage(this.offscreen, 0, 0)
       this.ctx.restore()
     }
 

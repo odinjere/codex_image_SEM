@@ -7,7 +7,7 @@ import type { AppState, AreaMeasurement, CalibrationScale, ContrastParams, Dista
 const COLORS = ['#00d9ff', '#ff6b35', '#7fff6e', '#ff4eb8', '#ffd700', '#a78bfa', '#34d399', '#fb923c', '#60a5fa', '#f87171']
 
 const state: AppState = {
-  currentFile: null, metadata: null, rawPixels: null,
+  currentFile: null, metadata: null, rawPixels: null, processedPixels: null,
   viewTransform: { scale: 1, offsetX: 0, offsetY: 0 },
   activeTool: 'pan', activePanel: 'histogram',
   measurements: [], calibration: null,
@@ -20,6 +20,22 @@ const $ = (id: string) => document.getElementById(id)!
 const canvas = $('main-canvas') as HTMLCanvasElement
 const renderer = new CanvasRenderer(canvas)
 const histogram = new HistogramPanel($('histogram-container'))
+
+// Pan hint: show once, hide permanently after first pan
+const PAN_HINT_KEY = 'sem-pan-hint-dismissed'
+const panHintEl = document.getElementById('pan-hint')
+function dismissPanHint(): void {
+  if (!panHintEl) return
+  panHintEl.classList.add('fade-out')
+  setTimeout(() => panHintEl.classList.add('hidden'), 500)
+  try { localStorage.setItem(PAN_HINT_KEY, '1') } catch { /* ignore */ }
+}
+if (localStorage.getItem(PAN_HINT_KEY)) {
+  panHintEl?.classList.add('hidden')
+} else {
+  // Auto-hide after 8 seconds even without pan
+  setTimeout(() => { dismissPanHint() }, 8000)
+}
 
 const normalizeMetadata = (m: Record<string, unknown>): ImageMetadata => ({
   width: Number(m.width), height: Number(m.height), format: String(m.format), fileSize: Number(m.file_size),
@@ -57,13 +73,15 @@ async function openFile(): Promise<void> {
   const path = await Bridge.openFileDialog(); if (!path) return
   setLoading(true)
   try {
-    const [metaRaw, loaded] = await Promise.all([Bridge.getImageMetadata(path), Bridge.loadImage(path)])
-    const metadata = normalizeMetadata(metaRaw)
-    const pixels = new Uint8Array(loaded.pixels)
+    // Single IPC call: pixels + metadata in one round-trip
+    const opened = await Bridge.openImage(path)
+    const metadata = normalizeMetadata(opened as unknown as Record<string, unknown>)
+    const pixels = new Uint8Array(opened.pixels)
     state.currentFile = path
     state.metadata = metadata
     state.rawPixels = pixels
-    renderer.loadGrayscale(pixels, loaded.width, loaded.height)
+    state.processedPixels = null
+    renderer.loadGrayscale(pixels, opened.width, opened.height)
     $('drop-zone').classList.add('has-image')
     const hist = normalizeHistogram(await Bridge.getHistogram(pixels))
     state.histogram = hist
@@ -154,31 +172,41 @@ async function runParticleDetection(): Promise<void> {
     minCircularity: 0,
     darkParticles: ($('dark-particles') as HTMLInputElement).checked,
   }
-  const raw = await Bridge.detectParticles(state.rawPixels, state.metadata.width, state.metadata.height, params)
-  state.particleResults = normalizeParticles(raw)
-  $('particles-list').textContent = `Count: ${state.particleResults.count}`
-  renderer.render(state.measurements, state.particleResults.particles)
+  try {
+    const raw = await Bridge.detectParticles(state.rawPixels, state.metadata.width, state.metadata.height, params)
+    state.particleResults = normalizeParticles(raw)
+    $('particles-list').textContent = `Count: ${state.particleResults.count}`
+    renderer.render(state.measurements, state.particleResults.particles)
+  } catch (e) { setStatus('Error: ' + (e instanceof Error ? e.message : String(e))) }
 }
 
 renderer.onCanvasClick = handleClick
 renderer.onCanvasMove = handleMove
 histogram.onParamsChange = async (params: ContrastParams) => {
   state.contrastParams = params
-  if (!state.rawPixels) return
-  const adjusted = await Bridge.adjustContrast(state.rawPixels, params)
-  renderer.updatePixels(new Uint8Array(adjusted))
+  const source = state.processedPixels ?? state.rawPixels
+  if (!source) return
+  try {
+    const adjusted = await Bridge.adjustContrast(source, params)
+    renderer.updatePixels(new Uint8Array(adjusted))
+  } catch (e) { setStatus('Error: ' + (e instanceof Error ? e.message : String(e))) }
 }
 
 $('btn-open').addEventListener('click', () => { void openFile() })
 $('btn-fit').addEventListener('click', () => renderer.fitToScreen())
 $('btn-zoom-in').addEventListener('click', () => renderer.zoom(1.1))
 $('btn-zoom-out').addEventListener('click', () => renderer.zoom(0.9))
+$('btn-undo').addEventListener('click', () => { renderer.undo(); renderer.render(state.measurements, state.particleResults?.particles ?? [], null, []) })
 $('btn-clear-measurements').addEventListener('click', () => { state.measurements = []; updateMeasurementsList(); renderer.render([], state.particleResults?.particles ?? []) })
 $('btn-detect-particles').addEventListener('click', () => { void runParticleDetection() })
 $('btn-hist-eq').addEventListener('click', async () => {
   if (!state.rawPixels) return
-  const result = await Bridge.applyHistogramEqualization(state.rawPixels)
-  renderer.updatePixels(new Uint8Array(result))
+  try {
+    const result = await Bridge.applyHistogramEqualization(state.rawPixels)
+    const pixels = new Uint8Array(result)
+    state.processedPixels = pixels
+    renderer.updatePixels(pixels)
+  } catch (e) { setStatus('Error: ' + (e instanceof Error ? e.message : String(e))) }
 })
 $('btn-contrast-reset').addEventListener('click', () => histogram.reset())
 $('gamma-slider').addEventListener('input', (e) => {
@@ -197,7 +225,23 @@ window.addEventListener('keydown', (e) => {
   if (e.key.toLowerCase() === 'g') setTool('measure-angle')
   if (e.key === 'Escape') { pendingPoints = []; renderer.render(state.measurements, state.particleResults?.particles ?? [], null, []) }
   if (e.key === 'Delete' || e.key === 'Backspace') { state.measurements.pop(); updateMeasurementsList(); renderer.render(state.measurements, state.particleResults?.particles ?? []) }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
+    e.preventDefault()
+    renderer.undo()
+    renderer.render(state.measurements, state.particleResults?.particles ?? [], null, [])
+  }
 })
 
 setTool('pan')
 setPanel('histogram')
+
+// Dismiss pan hint on first pan action (middle-click or Alt+drag)
+let panHintDismissed = !!localStorage.getItem(PAN_HINT_KEY)
+if (!panHintDismissed) {
+  canvas.addEventListener('mousedown', (e) => {
+    if (!panHintDismissed && (e.button === 1 || (e.button === 0 && e.altKey))) {
+      panHintDismissed = true
+      dismissPanHint()
+    }
+  }, { once: false })
+}
