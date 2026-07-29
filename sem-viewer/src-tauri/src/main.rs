@@ -14,6 +14,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             load_image,
             get_image_metadata,
+            open_image,
             adjust_contrast,
             adjust_brightness,
             apply_histogram_equalization,
