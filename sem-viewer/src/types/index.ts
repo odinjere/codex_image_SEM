@@ -15,6 +15,16 @@ export interface LoadedImage {
   bitDepth: number; format: string
   pixels: number[]
 }
+/// Combined pixel data + metadata returned by `open_image` (single IPC call).
+/// Fields match the Rust `OpenedImage` struct (snake_case from serde).
+export interface OpenedImage {
+  width: number; height: number; channels: number
+  bit_depth: number; format: string
+  pixels: number[]
+  file_size: number
+  sem_metadata: SemMetadata | null
+  file_path: string; file_name: string
+}
 export interface HistogramData {
   bins: number[]; minValue: number; maxValue: number; mean: number; stdDev: number
 }
@@ -59,6 +69,7 @@ export type Panel = 'histogram' | 'measurements' | 'particles' | 'metadata'
 export interface ViewTransform { scale: number; offsetX: number; offsetY: number }
 export interface AppState {
   currentFile: string|null; metadata: ImageMetadata|null; rawPixels: Uint8Array|null
+  processedPixels: Uint8Array|null
   viewTransform: ViewTransform; activeTool: Tool; activePanel: Panel
   measurements: Measurement[]; calibration: CalibrationScale|null
   contrastParams: ContrastParams; histogram: HistogramData|null

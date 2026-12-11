@@ -4,6 +4,7 @@ import type {
   CalibrationScale,
   ContrastParams,
   LoadedImage,
+  OpenedImage,
   ParticleDetectionParams,
   ParticleResults,
   Point,
@@ -20,7 +21,7 @@ export interface AreaResult {
 }
 
 export const openFileDialog = async (): Promise<string | null> => {
-  const result = await open({ multiple: false, filters: [{ name: 'Images', extensions: ['tif', 'tiff', 'png', 'jpg', 'jpeg', 'dm3', 'dm4'] }] })
+  const result = await open({ multiple: false, filters: [{ name: 'Images', extensions: ['tif', 'tiff', 'png', 'jpg', 'jpeg', 'dm3'] }] })
   return typeof result === 'string' ? result : null
 }
 
@@ -43,6 +44,7 @@ export const saveImageDialog = async (defaultName: string): Promise<string | nul
 
 export const loadImage = (path: string) => invoke<LoadedImage>('load_image', { path })
 export const getImageMetadata = (path: string) => invoke<Record<string, unknown>>('get_image_metadata', { path })
+export const openImage = (path: string) => invoke<OpenedImage>('open_image', { path })
 export const getHistogram = (pixels: Uint8Array) => invoke<Record<string, unknown>>('get_histogram', { pixels: Array.from(pixels) })
 export const adjustContrast = (pixels: Uint8Array, params: ContrastParams) => invoke<number[]>('adjust_contrast', { pixels: Array.from(pixels), params })
 export const adjustBrightness = (pixels: Uint8Array, offset: number) => invoke<number[]>('adjust_brightness', { pixels: Array.from(pixels), offset })
