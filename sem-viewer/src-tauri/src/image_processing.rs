@@ -4,6 +4,23 @@ use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use std::path::Path;
 
+use crate::formats::parse_dm3_metadata;
+
+/// Combined return type for `open_image`: pixel data + full metadata in one response.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct OpenedImage {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u8,
+    pub bit_depth: u8,
+    pub format: String,
+    pub pixels: Vec<u8>,
+    pub file_size: u64,
+    pub sem_metadata: Option<SemMetadata>,
+    pub file_path: String,
+    pub file_name: String,
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 pub struct LoadedImage {
     pub width: u32,
@@ -127,13 +144,81 @@ pub fn get_image_metadata(path: String) -> Result<ImageMetadata, String> {
     })
 }
 
+/// Single IPC command: read file once, decode once, return pixels + metadata together.
+#[tauri::command]
+pub fn open_image(path: String) -> Result<OpenedImage, String> {
+    let p = Path::new(&path);
+
+    // File metadata (size, name)
+    let file_size = std::fs::metadata(p).map_err(|e| e.to_string())?.len();
+    let file_name = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("unknown")
+        .to_string();
+    let format = p
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown")
+        .to_lowercase();
+
+    // Read file bytes once
+    let file_bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+
+    // Parse DM3 metadata if format is dm3
+    let sem_metadata = if format == "dm3" {
+        parse_dm3_metadata(&file_bytes)
+    } else {
+        None
+    };
+
+    // Decode image from bytes (single read, single decode)
+    let img = ImageReader::new(Cursor::new(&file_bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .decode()
+        .map_err(|e| e.to_string())?;
+
+    let gray8 = match img {
+        DynamicImage::ImageLuma16(img16) => {
+            let min = img16.pixels().map(|px| px.0[0]).min().unwrap_or(0);
+            let max = img16.pixels().map(|px| px.0[0]).max().unwrap_or(65535);
+            let range = (max.saturating_sub(min)).max(1) as f32;
+            let mut out = GrayImage::new(img16.width(), img16.height());
+            for (x, y, pixel) in img16.enumerate_pixels() {
+                let v = (((pixel.0[0] as f32 - min as f32) / range) * 255.0).round() as u8;
+                out.put_pixel(x, y, image::Luma([v]));
+            }
+            out
+        }
+        _ => img.to_luma8(),
+    };
+
+    let (width, height) = gray8.dimensions();
+
+    Ok(OpenedImage {
+        width,
+        height,
+        channels: 1,
+        bit_depth: 8,
+        format,
+        pixels: gray8.into_raw(),
+        file_size,
+        sem_metadata,
+        file_path: path,
+        file_name,
+    })
+}
+
 #[tauri::command]
 pub fn adjust_contrast(pixels: Vec<u8>, params: ContrastParams) -> Result<Vec<u8>, String> {
     let range = (params.max - params.min).max(0.01);
     let gamma_inv = 1.0 / params.gamma.max(0.01);
     Ok(pixels
         .par_iter()
-        .map(|p| ((((*p as f32 - params.min) / range).clamp(0.0, 1.0)).powf(gamma_inv) * 255.0) as u8)
+        .map(|p| {
+            ((((*p as f32 - params.min) / range).clamp(0.0, 1.0)).powf(gamma_inv) * 255.0) as u8
+        })
         .collect())
 }
 

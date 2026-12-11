@@ -1,5 +1,15 @@
 use serde::{Deserialize, Serialize};
 
+/// RFC 4180 CSV field escaping.
+pub fn csv_quote(field: &str) -> String {
+    if field.contains(',') || field.contains('"') || field.contains('\n') {
+        let escaped = field.replace('"', "\"\"");
+        format!("\"{}\"", escaped)
+    } else {
+        field.to_string()
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Point {
     pub x: f64,
@@ -73,7 +83,10 @@ pub fn measure_distance(
 }
 
 #[tauri::command]
-pub fn measure_area(points: Vec<Point>, calibration: Option<CalibrationScale>) -> Result<AreaResult, String> {
+pub fn measure_area(
+    points: Vec<Point>,
+    calibration: Option<CalibrationScale>,
+) -> Result<AreaResult, String> {
     if points.len() < 3 {
         return Err("Area measurement requires at least 3 points".to_string());
     }
@@ -176,10 +189,94 @@ pub fn export_measurements_csv(
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
+        // Apply RFC 4180 escaping to string fields
+        let escaped_id = csv_quote(id);
+        let escaped_ty = csv_quote(ty);
+        let escaped_unit = csv_quote(unit);
+
         csv.push_str(&format!(
-            "{id},{ty},{value},{unit},{pixel_value},{calibration_applied}\n"
+            "{},{},{},{},{},{}\n",
+            escaped_id, escaped_ty, value, escaped_unit, pixel_value, calibration_applied
         ));
     }
 
     std::fs::write(output_path, csv).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_csv_quote_no_special_chars() {
+        assert_eq!(csv_quote("hello"), "hello");
+        assert_eq!(csv_quote("42"), "42");
+        assert_eq!(csv_quote(""), "");
+    }
+
+    #[test]
+    fn test_csv_quote_with_comma() {
+        assert_eq!(csv_quote("length,mm"), "\"length,mm\"");
+    }
+
+    #[test]
+    fn test_csv_quote_with_quote() {
+        assert_eq!(csv_quote("say \"hello\""), "\"say \"\"hello\"\"\"");
+    }
+
+    #[test]
+    fn test_csv_quote_with_newline() {
+        assert_eq!(csv_quote("line1\nline2"), "\"line1\nline2\"");
+    }
+
+    #[test]
+    fn test_csv_quote_with_multiple_special_chars() {
+        assert_eq!(csv_quote("a,b\"c"), "\"a,b\"\"c\"");
+    }
+
+    #[test]
+    fn test_export_measurements_csv_special_characters() {
+        use std::fs;
+        let dir = std::env::temp_dir().join("sem_test_csv");
+        let _ = fs::create_dir_all(&dir);
+        let csv_path = dir.join("test_export.csv");
+
+        let measurements = vec![
+            serde_json::json!({
+                "id": "dist,1",
+                "type": "distance",
+                "value": 42.5,
+                "unit": "μm",
+                "pixelValue": 100.0,
+                "calibrationApplied": true
+            }),
+            serde_json::json!({
+                "id": "area\"2",
+                "type": "area",
+                "value": 1024.0,
+                "unit": "nm²",
+                "pixelValue": 256.0,
+                "calibrationApplied": false
+            }),
+        ];
+
+        export_measurements_csv(measurements, csv_path.to_str().unwrap().to_string()).unwrap();
+
+        let content = fs::read_to_string(&csv_path).unwrap();
+        assert!(
+            content.contains("\"dist,1\""),
+            "comma in id should be quoted"
+        );
+        assert!(
+            content.contains("\"area\"\"2\""),
+            "quote in id should be escaped"
+        );
+        assert!(
+            content.contains("42.5"),
+            "numeric values should pass through"
+        );
+        assert!(content.contains("μm"), "unicode unit should pass through");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
