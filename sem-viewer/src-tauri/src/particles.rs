@@ -72,7 +72,7 @@ impl UnionFind {
 fn bfs_chunk(
     binary: &[bool],
     w: usize,
-    h: usize,
+    _h: usize,
     y_start: usize,
     y_end: usize,
 ) -> (Vec<i32>, Vec<Vec<usize>>) {
@@ -126,6 +126,7 @@ fn bfs_chunk(
 
 /// Merge labels across chunk boundaries. For each pair of vertically adjacent
 /// pixels across the boundary, if both are foreground, union their labels.
+#[allow(clippy::too_many_arguments)]
 fn merge_boundary_labels(
     binary: &[bool],
     w: usize,
@@ -199,9 +200,9 @@ pub fn detect_particles(
         let y_start = i * chunk_rows;
         local_offsets.push(next_local_label as usize);
         let local_max = local_labels.iter().copied().max().unwrap_or(0);
-        for idx in 0..(w * chunk_rows.min(h - y_start)) {
+        let chunk_len = w * chunk_rows.min(h - y_start);
+        for (idx, &l) in local_labels.iter().enumerate().take(chunk_len) {
             let gidx = y_start * w + idx;
-            let l = local_labels[idx];
             if l > 0 {
                 global_labels[gidx] = l + next_local_label - 1;
             }
@@ -239,8 +240,8 @@ pub fn detect_particles(
     // Collect pixel lists per root label
     let mut root_to_pixels: std::collections::HashMap<usize, Vec<usize>> =
         std::collections::HashMap::new();
-    for idx in 0..size {
-        let l = global_labels[idx] as usize;
+    for (idx, &label) in global_labels.iter().enumerate().take(size) {
+        let l = label as usize;
         if l > 0 {
             let root = uf.find(l);
             root_to_pixels.entry(root).or_default().push(idx);

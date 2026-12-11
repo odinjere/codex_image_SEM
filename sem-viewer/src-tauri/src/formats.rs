@@ -1,12 +1,14 @@
 use crate::image_processing::SemMetadata;
-use std::io::{Cursor, Read};
 
+// Not wired into the commands yet; kept (and tested) for upcoming format detection.
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct FormatInfo {
     pub format: String,
     pub extension: String,
 }
 
+#[allow(dead_code)]
 pub fn detect_format(data: &[u8]) -> FormatInfo {
     if data.len() >= 4 && (&data[0..4] == b"II\x2A\x00" || &data[0..4] == b"MM\x00\x2A") {
         return FormatInfo {
@@ -82,8 +84,8 @@ pub fn parse_dm3_metadata(data: &[u8]) -> Option<SemMetadata> {
     let mut magnification = None;
     let mut working_distance = None;
     let mut pixel_size = None;
-    let mut detector = None;
-    let mut instrument = None;
+    let detector = None;
+    let instrument = None;
 
     for _ in 0..tag_count {
         if offset + 12 > data.len() {
